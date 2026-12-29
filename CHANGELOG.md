@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.1
+
+- Loading a save no longer makes a vehicle under you. It was a new one of the same model, and could look nothing like the one you were in. You are put back on foot.
+
+## v0.2.0
+
+- The menu has separate **Save** and **Load** pages.
+- **Teleport to any save**: the Load page lists every save with a position, not just the newest.
+- "Go to Last Save" is now called "Teleport to Last Save": it only moves you, and doesn't bring back cash or story.
+
 ## v0.1.9
 
 - Fixed: the game writing its autosave was taken for you loading it, so in the middle of playing you were asked to take a step and sent to an older place, sometimes with a vehicle.

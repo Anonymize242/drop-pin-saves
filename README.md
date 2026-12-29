@@ -4,7 +4,7 @@
 
 A quality-of-life mod for GTA VI on PC, so you don't have to rely on the autosave:
 
-1. **Open the mod menu** and pick **Save Now**.
+1. **Open the mod menu**, then **Save**, and pick **Save Now**.
 2. The game saves into one of its **own 15 manual slots**.
 3. **Load it like any other save**, from the game's normal Load menu.
 4. **Take a step, and you're back where you saved**, with your gear. A dated copy of every save is kept.
@@ -24,9 +24,10 @@ A free, open-source [VIper](https://gitlab.com/viper-mods-group/viper) mod for s
 - **Your things come back:** weapons, ammo, supplies, clothes and health. The mod only gives back what the
   game's save left out, and takes nothing away. Money is the game's own.
 - **Back where you saved:** the game starts you at home. Take a step, and the mod puts you on the spot where you
-  saved, with a vehicle of the same model if you were in one.
+  saved, on foot.
 - **Works for the autosave too:** the mod remembers where each autosave was made.
-- **Go to Last Save:** takes you to your newest manual save at any time, from the mod menu.
+- **Teleport to Last Save**, or to any save made with the mod: on the menu's Load page. It only moves you. Your
+  cash and story stay as they are; to get those back, load the save from the game's own Load menu.
 - **Save Picker:** a small program that loads any kept save while the game is closed. It replaces the
   autosave with that save, and keeps the old autosave first.
 
@@ -43,7 +44,7 @@ keyboard key for `save_now` and `go_to_last_save` in that file.
 
 This is the setup the mod was tested on. **Back up your saves first.**
 
-1. Download `Drop-Pin-Saves-v0.1.9.zip` from this page's **Releases** and extract it.
+1. Download `Drop-Pin-Saves-v0.2.1.zip` from this page's **Releases** and extract it.
 2. Close the game.
 3. Copy `viper_save_now.dll` into `%LOCALAPPDATA%\VIper\mods`. Create the folder if it isn't there.
 4. Copy `LMB\lmb_throw_loader.dll` into the `mods` folder of your LMB folder, the one with `larp.exe`. It is
@@ -70,11 +71,11 @@ start. Windows then shows a notification, or you can look in Windows Security un
 - This is an early version. Back up your saves before you use it.
 - A save made with v0.1.0 may still double the weapons in your vehicle, once. Load it, then save again.
 - You are only put back after you take a step on foot. If you get into a vehicle first, you stay where you are:
-  get out and use Go to Last Save.
+  get out and use Teleport to Last Save.
 - If you save inside a guarded place, it can be empty and locked after loading. Drive away and come back, or save
   on the road outside.
 - Saves made before installing the mod have no position or gear kept with them.
-- When a vehicle is brought back it is one of the same model. Paint and upgrades are not kept.
+- The vehicle you sat in is not brought back: you are put back on foot.
 
 ## Building
 
