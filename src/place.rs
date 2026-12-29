@@ -119,3 +119,10 @@ pub fn read(fs: &impl Files, folder: &str, save: &Save) -> Option<Place> {
         Place::from_text(&text).filter(|(s, _)| *s == id).map(|(_, p)| p)
     })
 }
+
+/// Whether an inventory item is a weapon of the vehicle's loadout, or one that was put away.
+pub fn stored(place: u32, mark: u32) -> bool {
+    const IN_VEHICLE: u32 = 0xB0D7_7466;
+    const PUT_AWAY: u32 = 0xC000_0100;
+    place == IN_VEHICLE || mark & 0xFFFF_FF00 == PUT_AWAY
+}

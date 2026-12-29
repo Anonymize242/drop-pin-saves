@@ -137,11 +137,31 @@ fn supplies(g: &Game<'_>, me: &Ped<'_>) -> Result<Vec<(u32, u32)>> {
     Ok(all.into_iter().filter(|(i, n)| *n > 0 && g.item_info(*i).is_some_and(|d| d.kind == kind)).map(|(i, n)| (i.hash(), n)).collect())
 }
 
+/// Whether the player has this weapon only in their vehicle or put away. The game's own save brings
+/// those back, a moment later than the rest: giving them as well would double them.
+fn only_stored(me: &Ped<'_>, weapon: Weapon) -> bool {
+    // In an item: which store it belongs to, and its mark.
+    const PLACE: usize = 0x40;
+    const MARK: usize = 0x58;
+    if !me.is_alive() {
+        return false;
+    }
+    // SAFETY: a live ped, its own inventory and the items in it.
+    unsafe {
+        let inventory = engine::inventory(me.entity().address());
+        if inventory == 0 {
+            return false;
+        }
+        let items = engine::find_items(inventory, weapon.hash());
+        !items.is_empty() && items.into_iter().all(|i| crate::place::stored(engine::rd(i + PLACE), engine::rd(i + MARK)))
+    }
+}
+
 fn weapons(me: &Ped<'_>) -> Vec<Gun> {
     engine::weapon_items()
         .into_iter()
         .map(|w| Weapon::from_hash(w.hash))
-        .filter(|&w| me.has_weapon(w) == Ok(true))
+        .filter(|&w| me.has_weapon(w) == Ok(true) && !only_stored(me, w))
         .map(|w| Gun { hash: w.hash(), ammo: me.ammo(w).unwrap_or(0), clip: me.clip(w).unwrap_or(0) })
         .collect()
 }

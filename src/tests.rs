@@ -184,3 +184,11 @@ fn a_place_is_found_again_by_its_save() {
     }
     assert!(Place::from_text(&text.replace("-2544.1", "NaN")).is_none());
 }
+
+#[test]
+fn weapons_left_in_the_vehicle_are_not_given_twice() {
+    use crate::place::stored;
+    assert!(stored(0xB0D7_7466, 0xC000_0003) && stored(0xB0D7_7466, 0xC000_0103));
+    assert!(stored(0x1D27_57A5, 0xC000_0103));
+    assert!(!stored(0x1D27_57A5, 0xC000_0003) && !stored(0x7A78_C04D, 0) && !stored(0x7A78_C04D, 0xC000_0003));
+}
