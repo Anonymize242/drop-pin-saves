@@ -1,0 +1,83 @@
+# Drop Pin Saves QoL
+
+## Save whenever you like in GTA VI, and load it from the game's own Load menu
+
+A quality-of-life mod for GTA VI on PC, so you don't have to rely on the autosave:
+
+1. **Open the mod menu** and pick **Save Now**.
+2. The game saves into one of its **own 15 manual slots**.
+3. **Load it like any other save**, from the game's normal Load menu.
+4. **Your gear comes back with you**, and a dated copy of every save is kept.
+
+A free, open-source [VIper](https://gitlab.com/viper-mods-group/viper) mod for story mode, game build 1.0.2.1.
+
+## Features
+
+**Saving**
+- **Save Now:** uses the next empty slot. Or pick a slot from the list below it.
+- **No accidents:** a slot that already has a save must be selected twice, and its old save is kept first.
+- **A dated copy of every save**, in the `saved-games` folder next to the game. The times are UTC.
+- **The autosave is left alone:** Save Now never writes to it.
+- **It tells you** when the game refuses to save, and then nothing is copied.
+
+**Loading**
+- **Your things come back:** weapons, ammo, supplies, clothes and health. The mod only gives back what the
+  game's save left out, and takes nothing away. Money is the game's own.
+- **May start you nearby:** the mod tries to put you back where you saved, but the game can still start you
+  at home or a short way off. See the known limits.
+- **Save Picker:** a small program that loads any kept save while the game is closed. It replaces the
+  autosave with that save, and keeps the old autosave first.
+
+## Controls
+
+| | Xbox | PlayStation |
+|---|---|---|
+| Mod menu | R3 + D-pad down* | R3 + D-pad down* |
+
+\* With the `viper.toml` from the download. Without it, the menu is View + D-pad down. You can also set a
+keyboard key for `save_now` in that file.
+
+## Install on LMB
+
+This is the setup the mod was tested on. **Back up your saves first.**
+
+1. Download `Drop-Pin-Saves-v0.1.0.zip` from this page's **Releases** and extract it.
+2. Close the game.
+3. Copy `viper_save_now.dll` into `%LOCALAPPDATA%\VIper\mods`. Create the folder if it isn't there.
+4. Copy `LMB\lmb_throw_loader.dll` into the `mods` folder of your LMB folder, the one with `larp.exe`. It is
+   the same file as in [Headhunter VI](https://github.com/Anonymize242/headhunter-vi), so you need it only once.
+5. Optional: copy `LMB\viper.toml` next to `larp.exe` for the R3 + D-pad down menu. If you already have that
+   file, copy the lines over instead.
+6. Optional: copy `LMB\Save Picker.exe` next to `larp.exe`.
+7. Start the game.
+
+To uninstall, close the game and delete `viper_save_now.dll`. Delete `lmb_throw_loader.dll` too if you don't
+use Headhunter VI. Your saves stay.
+
+**Other runtimes** (Darner, VIctory, LARP and so on) are untested and will probably not work: the mod looks for
+the saves where LMB keeps them.
+
+**Nothing happens?** Look for `lmb_throw_loader.log` and `viper-save-now.log` in LMB's `mods` folder. If they
+aren't there, check steps 3 and 4. When you report a problem, attach both.
+
+## Known limits
+
+- This is a first version. Back up your saves before you use it.
+- **You may not start exactly where you saved.** In testing, loading started the player about 140 m away. The
+  mod leaves the position to the game whenever it thinks a mission is running, and that check may be too careful.
+- Saves made before installing the mod have no position or gear kept with them.
+- When a vehicle is brought back it is one of the same model. Paint and upgrades are not kept.
+
+## Building
+
+    rustup target add x86_64-pc-windows-msvc
+    cargo build --release --locked
+
+Tests: `cargo test --lib --target <your host target>`. The LMB loader is in `lmb-loader`, the Save Picker in
+`save-picker`.
+
+## Licence
+
+GPL-3.0-or-later. Built with [VIper](https://gitlab.com/viper-mods-group/viper).
+
+No game files are included. Not affiliated with Rockstar Games or Take-Two Interactive.

@@ -1,0 +1,6 @@
+id = "save-now"
+dll = "viper_save_now.dll"
+name = "Drop Pin Saves"
+description = "Save whenever you like. Save Now has the game save and keeps a dated copy next to the game, so later saves never overwrite it. Saves also go into the game's 15 manual slots, so you load them from its own Load menu."
+license = "GPL-3.0-or-later"
+abi = 2
