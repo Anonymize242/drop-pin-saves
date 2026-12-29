@@ -247,12 +247,12 @@ impl State {
         }
     }
 
-    /// Takes the player to where the newest save in a slot was made.
-    fn go_to_last(&mut self, g: &Game<'_>) {
+    /// Takes the player to where the save in `slot` was made, or the newest one.
+    fn go_to(&mut self, g: &Game<'_>, slot: Option<u32>) {
         if self.loaded.is_some() || self.back.as_ref().is_some_and(BringBack::on_the_way) {
             return tell(g, "Walk a step first, then you are put back.");
         }
-        let Some((slot, place)) = last_place() else {
+        let Some((slot, _, place)) = saved_places().into_iter().find(|s| slot.is_none_or(|n| n == s.0)) else {
             return tell(g, "No save in a slot has a position kept with it yet.");
         };
         match BringBack::go(g, &place, self.rest.place()) {
@@ -321,18 +321,39 @@ impl State {
     }
 }
 
-struct SaveMenu(Shared);
+struct SaveMenu {
+    state: Shared,
+    /// The slots on the open load page.
+    saves: Vec<u32>,
+}
 
+const PAGE_MAIN: u32 = 0;
+const PAGE_SAVE: u32 = 1;
+const PAGE_LOAD: u32 = 2;
+
+/// On the first page.
+const ROW_TO_SAVE: usize = 0;
+/// On the save page; the slots come after it.
 const ROW_SAVE: usize = 0;
-const ROW_GO: usize = 1;
-/// The rows before the first slot's.
-const FIRST_SLOT: usize = 2;
+const FIRST_SLOT: usize = 1;
+/// On the load page; the saves with a place come after them.
+const ROW_HOW: usize = 0;
+const ROW_LAST: usize = 1;
+const FIRST_PLACE: usize = 2;
 
-/// The newest save in a manual slot that has a place, and that place.
-fn last_place() -> Option<(u32, Place)> {
-    let mut all: Vec<(u32, Save)> = slots().into_iter().enumerate().filter_map(|(i, s)| Some((i as u32, s?))).collect();
-    all.sort_by_key(|(_, s)| core::cmp::Reverse(s.time()));
-    all.into_iter().find_map(|(i, s)| Some((i, place::read(&GameFiles, &places(), &s)?)))
+/// The saves in manual slots that have a place, newest first.
+fn saved_places() -> Vec<(u32, Save, Place)> {
+    let mut all: Vec<(u32, Save, Place)> = slots()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let s = s?;
+            let place = place::read(&GameFiles, &places(), &s)?;
+            Some((i as u32, s, place))
+        })
+        .collect();
+    all.sort_by_key(|(_, s, _)| core::cmp::Reverse(s.time()));
+    all
 }
 
 /// The manual slots as the Load menu has them.
@@ -346,8 +367,40 @@ fn slots() -> [Option<Save>; SLOTS as usize] {
     out
 }
 
-/// "Save Now", "Go to Last Save", then the manual slots. `replace`: the slot that was selected once.
-fn rows(replace: Option<u32>) -> Vec<Row> {
+fn main_rows() -> Vec<Row> {
+    alloc::vec![
+        Row::submenu("Save").description("Save the game now, into the next empty slot or one you pick."),
+        Row::submenu("Load").description("How to load a save, and teleports to where your saves were made."),
+    ]
+}
+
+/// How to load, the newest save's place, then every save's.
+fn load_rows(saves: &[u32]) -> Vec<Row> {
+    let slots = slots();
+    let label = |n: u32| {
+        slots
+            .get(n as usize)
+            .and_then(Option::as_ref)
+            .map_or_else(String::new, |s| format!("{} {}", s.title(), logic::stamp(s.time().unwrap_or(0))))
+    };
+    let mut rows = alloc::vec![
+        Row::action("Load a Save")
+            .detail("Pause menu")
+            .description("Use Load in the game's pause menu. Cash, story and everything else go back to that save."),
+        Row::action("Teleport to Last Save")
+            .detail(saves.first().map_or_else(|| String::from("None"), |n| format!("Slot {}", n + 1)))
+            .description("Only moves you to that spot, on foot. Your cash and story stay as they are now."),
+    ];
+    rows.extend(saves.iter().map(|&n| {
+        Row::action(format!("Teleport to Slot {}", n + 1))
+            .detail(label(n))
+            .description("Only moves you to that spot, on foot. Your cash and story stay as they are now.")
+    }));
+    rows
+}
+
+/// "Save Now", then the manual slots. `replace`: the slot that was selected once.
+fn save_rows(replace: Option<u32>) -> Vec<Row> {
     let slots = slots();
     let next = match slots.iter().position(Option::is_none) {
         Some(i) => format!("Slot {}", i + 1),
@@ -355,8 +408,7 @@ fn rows(replace: Option<u32>) -> Vec<Row> {
     };
     let mut rows = alloc::vec![Row::action("Save Now")
         .detail(next)
-        .description("Saves into the next empty slot. Load it from the game's own Load menu."),
-        Row::action("Go to Last Save").description("Takes you to where you last saved, on foot. Nothing is loaded.")];
+        .description("Saves into the next empty slot. Load it from the game's own Load menu.")];
     for (i, s) in slots.iter().enumerate() {
         let row = Row::action(format!("Slot {}", i + 1));
         rows.push(match s {
@@ -372,28 +424,48 @@ fn rows(replace: Option<u32>) -> Vec<Row> {
 
 impl MenuHandler for SaveMenu {
     fn open(&mut self, _: &Game<'_>) -> Result<Page> {
-        self.0.borrow_mut().replace = None;
-        Ok(Page::new(0, "Drop Pin Saves", rows(None)))
+        self.state.borrow_mut().replace = None;
+        Ok(Page::new(PAGE_MAIN, "Drop Pin Saves", main_rows()))
     }
 
     fn event(&mut self, g: &Game<'_>, menu: &mut Menu, event: Event) -> Result<()> {
-        let Event::Selected { row, .. } = event else { return Ok(()) };
-        let mut st = self.0.borrow_mut();
-        let slot = match row {
-            ROW_SAVE => None,
-            ROW_GO => {
+        let Event::Selected { page, row } = event else { return Ok(()) };
+        let mut st = self.state.borrow_mut();
+        match (page, row) {
+            (PAGE_MAIN, ROW_TO_SAVE) => {
                 st.replace = None;
-                menu.close();
-                st.go_to_last(g);
+                menu.push(Page::new(PAGE_SAVE, "Save", save_rows(None)));
                 return Ok(());
             }
-            _ => Some((row - FIRST_SLOT) as u32),
-        };
+            (PAGE_MAIN, _) => {
+                self.saves = saved_places().into_iter().map(|(n, ..)| n).collect();
+                menu.push(Page::new(PAGE_LOAD, "Load", load_rows(&self.saves)));
+                return Ok(());
+            }
+            (PAGE_LOAD, ROW_HOW) => {
+                menu.close();
+                return tell_ok(g, "Pause the game, choose Load and pick a save. Then take a step to be put back where you saved.");
+            }
+            (PAGE_LOAD, ROW_LAST) => {
+                menu.close();
+                st.go_to(g, None);
+                return Ok(());
+            }
+            (PAGE_LOAD, _) => {
+                let Some(&n) = self.saves.get(row - FIRST_PLACE) else { return Ok(()) };
+                menu.close();
+                st.go_to(g, Some(n));
+                return Ok(());
+            }
+            (PAGE_SAVE, _) => {}
+            _ => return Ok(()),
+        }
+        let slot = if row == ROW_SAVE { None } else { Some((row - FIRST_SLOT) as u32) };
         if let Some(n) = slot {
             if st.replace != slot && slots().get(n as usize).is_some_and(Option::is_some) {
                 st.replace = slot;
                 if let Some(page) = menu.page_mut() {
-                    page.set_rows(rows(slot));
+                    page.set_rows(save_rows(slot));
                 }
                 return Ok(());
             }
@@ -403,6 +475,11 @@ impl MenuHandler for SaveMenu {
         st.ask(g, slot);
         Ok(())
     }
+}
+
+fn tell_ok(g: &Game<'_>, text: &str) -> Result<()> {
+    tell(g, text);
+    Ok(())
 }
 
 /// Copies a finished save into a manual slot (the next free one, if none was picked).
@@ -424,7 +501,7 @@ fn file_away(save: &Save, slot: Option<u32>) -> core::result::Result<u32, &'stat
 fn register(m: &mut Mod) {
     m.description("Save whenever you like, and keep every save.");
     let state: Shared = Rc::new(RefCell::new(State::new()));
-    m.mod_menu(SaveMenu(state.clone()));
+    m.mod_menu(SaveMenu { state: state.clone(), saves: Vec::new() });
 
     let st = state.clone();
     m.unbound_action("save_now", move |g| {
@@ -434,7 +511,7 @@ fn register(m: &mut Mod) {
 
     let st = state.clone();
     m.unbound_action("go_to_last_save", move |g| {
-        st.borrow_mut().go_to_last(g);
+        st.borrow_mut().go_to(g, None);
         Ok(())
     });
 

@@ -28,7 +28,8 @@ pub struct Place {
     pub health: i32,
     /// Saved during a mission: the game picks the place itself.
     pub mission: bool,
-    /// The model of the vehicle they sat in.
+    /// The model of the vehicle they sat in. Only noted: a new one of the same model can look quite
+    /// different, so none is made.
     pub vehicle: Option<u64>,
     pub held: Option<u32>,
     pub weapons: Vec<Gun>,

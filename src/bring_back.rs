@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use viper::appearance::{Item as Garment, Outfit};
-use viper::{Error, Game, Item, Model, Ped, Result, ScriptHandle, Vec3, Weapon};
+use viper::{Error, Game, Item, Ped, Result, ScriptHandle, Vec3, Weapon};
 use viper_rt::hooks::{self, CallSite, HookStatus};
 use viper_rt::layout::game::script_thread as st;
 use viper_rt::layout::game as layout;
@@ -344,7 +344,6 @@ enum Step {
     /// Until the player steps away from where the game put them.
     Wait { from: Vec3, last: Vec3 },
     Hold { since: u64 },
-    Car { since: u64, next: u64 },
     Things { since: u64, next: u64, clothes: bool },
     Hand { at: u64 },
     /// Back in place; a mission that starts now may still move the player.
@@ -489,7 +488,7 @@ impl BringBack {
                     self.step = if self.only_go || self.placed > 1 {
                         Step::Watch { until: now + WATCH_MS, last: to, seen: now }
                     } else {
-                        Step::Car { since: now, next: now }
+                        Step::Things { since: now, next: now, clothes: false }
                     };
                     if !self.only_go && !self.told {
                         self.told = true;
@@ -499,21 +498,6 @@ impl BringBack {
                         let _ = g.notify("Back at your last save.");
                     }
                 }
-            }
-            Step::Car { since, next } => {
-                if now < next {
-                    return None;
-                }
-                // The model may still have to be loaded.
-                self.step = match car(g, p) {
-                    Err(Error::ModelStreaming) if now.saturating_sub(since) < GROUND_MS => Step::Car { since, next: now + 250 },
-                    r => {
-                        if p.vehicle.is_some() {
-                            viper::log!("vehicle: {r:?}");
-                        }
-                        Step::Things { since: now, next: now, clothes: false }
-                    }
-                };
             }
             Step::Things { since, next, clothes: dressed } => {
                 if now < next {
@@ -650,15 +634,4 @@ pub fn describe(p: &Place) -> String {
         p.clothes.len(),
         p.health
     )
-}
-
-/// The vehicle they sat in: one of the same model, under them.
-fn car(g: &Game<'_>, place: &Place) -> Result<()> {
-    let Some(model) = place.vehicle else { return Ok(()) };
-    let me = g.player()?;
-    if me.vehicle()?.is_some() {
-        return Ok(());
-    }
-    let v = g.spawn_vehicle(Model::from_hash(model), Vec3::new(place.at[0], place.at[1], place.at[2] + 0.3), place.heading)?;
-    me.enter(&v)
 }
