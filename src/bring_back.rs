@@ -17,6 +17,11 @@ use crate::place::{Gun, Place};
 /// `call SetCurrentSave(slot)` where the game starts loading the slot the player confirmed. Loads
 /// that are called off, and saves, don't come through here.
 const LOAD_CALL_RVA: u32 = 0x028B_C87A;
+/// The same call where the game works with its autosave. It comes through here every time it writes
+/// one, so this alone is no sign of a load: see [`Loaded::began`].
+const AUTO_CALL_RVA: u32 = 0x028B_8376;
+/// `u32`: how far that load is; 0 when there is none.
+const AUTO_STEP_RVA: u32 = 0x078C_CD78;
 /// `void SetCurrentSave(u32 slot)`: names the save the game works with, in [`SAVE_NAME_RVA`].
 const SET_SAVE_RVA: u32 = 0x0289_E0E0;
 /// `char[]`: that name, `SARC` and the slot.
@@ -30,6 +35,8 @@ const LOAD_SLOT_RVA: u32 = 0x0692_CF18;
 const MISSION_MODULE: u32 = 0xB63F_E7D7;
 
 const NONE: u32 = u32::MAX;
+/// Set in [`LOADING`] for a load of the autosave's kind.
+const AUTO: u32 = 0x100;
 /// The slot the game was told to load, until the mod has seen it.
 static LOADING: AtomicU32 = AtomicU32::new(NONE);
 
@@ -37,16 +44,43 @@ static LOADING: AtomicU32 = AtomicU32::new(NONE);
 const SETTLE_MS: u64 = 2_500;
 const LOAD_MS: u64 = 300_000;
 /// How long the ground may take to load.
-const GROUND_MS: u64 = 10_000;
+const GROUND_MS: u64 = 20_000;
 const HOLD_MS: u64 = 1_000;
+/// How long after a load the game may still be placing the player.
+const REST_MS: u64 = 4_000;
 const THINGS_MS: u64 = 20_000;
 const RETRY_MS: u64 = 1_000;
 /// Nearer than this, the player already is where they saved.
 const CLOSE: f32 = 4.0;
+/// Farther than this between two looks, the game has moved the player: nobody walks that fast.
+const JUMP: f32 = 50.0;
+/// The same as a speed (m/s), looked at this often: an animation the player was in can pull them back
+/// to where it plays, in one long slide.
+const DRAGGED: f32 = 40.0;
+const LOOK_MS: u64 = 500;
+/// Nobody gets this far on foot while they are watched.
+const TOO_FAR: f32 = 300.0;
+/// How long to watch for that after the player was put back, and how often to put them back again.
+const WATCH_MS: u64 = 20_000;
+const TRIES: u32 = 8;
+/// A load may leave the player leaning on something, and the game pulls them back there until they
+/// step away themselves. Ending that by force leaves the weapon wheel shut. This far is a step.
+const STEP: f32 = 1.5;
+/// More than this in one look isn't their own step.
+const SHOVED: f32 = 1.0;
 
 extern "C" fn on_load(slot: u32) -> usize {
     LOADING.store(slot, Ordering::Release);
-    // SAFETY: the function the call was for; the site was verified when it was redirected.
+    set_current(slot)
+}
+
+extern "C" fn on_auto_load(slot: u32) -> usize {
+    LOADING.store(slot | AUTO, Ordering::Release);
+    set_current(slot)
+}
+
+fn set_current(slot: u32) -> usize {
+    // SAFETY: the function both calls were for; the sites were verified when they were redirected.
     unsafe {
         let real: extern "C" fn(u32) -> usize = core::mem::transmute(link::game_addr(SET_SAVE_RVA));
         real(slot)
@@ -55,10 +89,11 @@ extern "C" fn on_load(slot: u32) -> usize {
 
 /// Has the game tell the mod which slot it loads.
 pub fn watch_loads() -> core::result::Result<(), String> {
-    let site = CallSite { call_rva: LOAD_CALL_RVA, original_rva: SET_SAVE_RVA, replacement: on_load as *const () as *const _ };
-    // SAFETY: the site is checked before it is changed, `on_load` has the function's signature, and
-    // the mod stays loaded as long as the game.
-    match unsafe { hooks::redirect_with_tail_jumps(hooks::game_base(), hooks::game_size(), &[site], &[]) }? {
+    let sites = [(LOAD_CALL_RVA, on_load as *const ()), (AUTO_CALL_RVA, on_auto_load as *const ())]
+        .map(|(call_rva, to)| CallSite { call_rva, original_rva: SET_SAVE_RVA, replacement: to as *const _ });
+    // SAFETY: the sites are checked before they are changed, the replacements have the function's
+    // signature, and the mod stays loaded as long as the game.
+    match unsafe { hooks::redirect_with_tail_jumps(hooks::game_base(), hooks::game_size(), &sites, &[]) }? {
         HookStatus::Installed => Ok(()),
         HookStatus::AlreadyPatched => Err("another mod already watches the game's loads".into()),
     }
@@ -191,36 +226,129 @@ pub fn look(g: &Game<'_>) -> Result<Place> {
 /// Which slot was loaded, and whether its world is there yet.
 pub struct Loaded {
     pub slot: u32,
+    /// Loaded the way the game loads its autosave.
+    auto: bool,
     before: Option<ScriptHandle>,
     since: u64,
+    /// Where the player was last seen, and whether the world has changed since the load began.
+    last: Option<Vec3>,
+    changed: bool,
+    /// When the game was done with the file.
+    done: Option<u64>,
 }
 
 impl Loaded {
     /// The load the player just confirmed, if any.
     pub fn take(g: &Game<'_>) -> Option<Loaded> {
-        let slot = LOADING.swap(NONE, Ordering::AcqRel);
-        let before = g.player().ok().and_then(|p| p.handle().ok());
-        (slot != NONE).then(|| Loaded { slot, before, since: g.now_ms() })
+        let load = LOADING.swap(NONE, Ordering::AcqRel);
+        if load == NONE {
+            return None;
+        }
+        let me = g.player().ok();
+        Some(Loaded {
+            slot: load & !AUTO,
+            auto: load & AUTO != 0,
+            before: me.as_ref().and_then(|p| p.handle().ok()),
+            since: g.now_ms(),
+            last: me.as_ref().and_then(|p| p.position().ok()),
+            changed: false,
+            done: None,
+        })
+    }
+
+    /// Whether this may just as well be the game writing its autosave.
+    pub fn unsure(&self) -> bool {
+        self.auto && !self.changed
+    }
+
+    /// Tells a load of the autosave from the game writing one: `Some(true)` for a load, which takes
+    /// the player's world away.
+    pub fn began(&mut self, g: &Game<'_>, saving: bool) -> Option<bool> {
+        let handle = g.player().ok().and_then(|p| p.handle().ok());
+        let began = crate::logic::load_began(saving, self.before, handle, g.now_ms().saturating_sub(self.since));
+        self.changed |= began == Some(true);
+        began
+    }
+
+    pub fn route(&self) -> &'static str {
+        if self.auto { "autosave route" } else { "slot route" }
     }
 
     /// `Some(true)` once the new session runs, `Some(false)` if the load came to nothing.
-    pub fn is_in(&self, g: &Game<'_>) -> Option<bool> {
-        // SAFETY: a `u32` of the game's data, written only by the code around the checked call.
-        let reset = unsafe { engine::rd::<u32>(link::game_addr(LOAD_SLOT_RVA)) } == NONE;
-        let me = g.player().ok().and_then(|p| p.handle().ok());
-        if me.is_some() && (reset || self.before.is_some() && me != self.before) {
+    pub fn is_in(&mut self, g: &Game<'_>) -> Option<bool> {
+        let now = g.now_ms();
+        let me = g.player().ok();
+        let handle = me.as_ref().and_then(|p| p.handle().ok());
+        let at = me.as_ref().and_then(|p| p.position().ok());
+        let jumped = matches!((at, self.last), (Some(a), Some(b)) if a.distance(b) > JUMP);
+        self.changed |= handle.is_none() || self.before.is_some() && handle != self.before || jumped;
+        self.last = at.or(self.last);
+        // SAFETY: `u32`s of the game's data, written only by the code around the checked calls.
+        let (slot, step) = unsafe {
+            (engine::rd::<u32>(link::game_addr(LOAD_SLOT_RVA)), engine::rd::<u32>(link::game_addr(AUTO_STEP_RVA)))
+        };
+        let ready = if self.auto {
+            if step == 0 {
+                self.done.get_or_insert(now);
+            } else {
+                self.done = None;
+            }
+            // The old world may still stand for a moment after the file was read.
+            self.done.is_some() && self.changed
+        } else {
+            slot == NONE || self.before.is_some() && handle != self.before
+        };
+        if handle.is_some() && ready {
             return Some(true);
         }
-        (g.now_ms().saturating_sub(self.since) > LOAD_MS).then_some(false)
+        (now.saturating_sub(self.since) > LOAD_MS).then_some(false)
+    }
+}
+
+/// Where a load left the player, until they step away from it.
+#[derive(Default)]
+pub struct Rest {
+    at: Option<Vec3>,
+    /// The player was seen since the load.
+    seen: bool,
+    until: u64,
+}
+
+impl Rest {
+    pub fn start() -> Self {
+        Rest { at: Some(Vec3::new(0.0, 0.0, 0.0)), seen: false, until: 0 }
+    }
+
+    pub fn place(&self) -> Option<Vec3> {
+        self.at
+    }
+
+    pub fn tick(&mut self, g: &Game<'_>) {
+        let (Some(at), Some(here)) = (self.at, g.player().ok().and_then(|p| p.position().ok())) else { return };
+        let now = g.now_ms();
+        if !core::mem::replace(&mut self.seen, true) {
+            self.until = now + REST_MS;
+        } else if g.cutscene_active() {
+            self.until = self.until.max(now + SETTLE_MS);
+        }
+        if now < self.until {
+            self.at = Some(here);
+        } else if here.distance(at) >= STEP {
+            self.at = None;
+        }
     }
 }
 
 enum Step {
     Settle { me: Option<ScriptHandle>, since: u64 },
+    /// Until the player steps away from where the game put them.
+    Wait { from: Vec3, last: Vec3 },
     Hold { since: u64 },
     Car { since: u64, next: u64 },
     Things { since: u64, next: u64, clothes: bool },
     Hand { at: u64 },
+    /// Back in place; a mission that starts now may still move the player.
+    Watch { until: u64, last: Vec3, seen: u64 },
 }
 
 /// Putting one place back, a little every update.
@@ -228,14 +356,51 @@ pub struct BringBack {
     place: Place,
     step: Step,
     started: u64,
-    /// The position was left alone, for a mission.
-    stayed: bool,
+    /// How often the player was put in place.
+    placed: u32,
+    /// Only the position is wanted.
+    only_go: bool,
+    /// The player was told they are back.
+    told: bool,
+    /// They were asked to take a step.
+    asked: bool,
 }
 
 impl BringBack {
     pub fn new(g: &Game<'_>, place: Place) -> Self {
         let now = g.now_ms();
-        BringBack { place, step: Step::Settle { me: None, since: now }, started: now, stayed: false }
+        BringBack { place, step: Step::Settle { me: None, since: now }, started: now, placed: 0, only_go: false, told: true, asked: false }
+    }
+
+    /// Takes the player to a saved place, as they are now.
+    pub fn go(g: &Game<'_>, place: &Place, resting: Option<Vec3>) -> Result<Self> {
+        let me = g.player()?;
+        if me.model()?.hash() != place.who {
+            return Err(Error::Refused("that save is the other character's"));
+        }
+        if me.vehicle()?.is_some() {
+            return Err(Error::Refused("get out of the vehicle first"));
+        }
+        if g.cutscene_active() || !me.is_alive() {
+            return Err(Error::Refused("not right now"));
+        }
+        let now = g.now_ms();
+        let place = Place { at: place.at, heading: place.heading, who: place.who, ..Place::default() };
+        let (step, placed) = match resting {
+            Some(from) => (Step::Wait { from, last: me.position()? }, 0),
+            None => (Step::Hold { since: now }, 1),
+        };
+        Ok(BringBack { place, step, started: now, placed, only_go: true, told: true, asked: false })
+    }
+
+    /// Whether this belongs to a load: until it is done, the player isn't where they belong.
+    pub fn is_load(&self) -> bool {
+        !self.only_go
+    }
+
+    /// Whether the player still is on the way there.
+    pub fn on_the_way(&self) -> bool {
+        !matches!(self.step, Step::Watch { .. })
     }
 
     /// The place being put back.
@@ -249,6 +414,9 @@ impl BringBack {
         let p = &self.place;
         let to = Vec3::new(p.at[0], p.at[1], p.at[2]);
         let Ok(me) = g.player() else {
+            if !self.on_the_way() {
+                return Some("");
+            }
             self.step = Step::Settle { me: None, since: now };
             return (now.saturating_sub(self.started) > LOAD_MS).then_some("");
         };
@@ -272,13 +440,30 @@ impl BringBack {
                     return Some("");
                 }
                 let here = me.position().ok()?;
-                let mission = p.mission || on_mission();
-                self.stayed = mission;
-                if mission || here.distance(to) < CLOSE {
-                    viper::log!("position left alone: mission {mission}, {:.1} m away", here.distance(to));
+                viper::log!("mission when saved: {}, now: {}, {:.1} m away", p.mission, on_mission(), here.distance(to));
+                if here.distance(to) < CLOSE {
+                    viper::log!("already there");
                     self.step = Step::Things { since: now, next: now, clothes: false };
                 } else {
-                    viper::log!("moving from ({:.1}, {:.1}, {:.1})", here.x, here.y, here.z);
+                    self.step = Step::Wait { from: here, last: here };
+                }
+            }
+            Step::Wait { from, last } => {
+                let here = me.position().ok()?;
+                if g.cutscene_active() || !me.is_alive() || here.distance(last) > SHOVED {
+                    self.step = Step::Wait { from: here, last: here };
+                } else if !matches!(me.vehicle(), Ok(None)) {
+                    viper::log!("in a vehicle before being put back; left there");
+                    return Some("Use Go to Last Save in the mod menu to go back.");
+                } else if here.distance(from) < STEP {
+                    if !self.asked {
+                        self.asked = true;
+                        let _ = g.notify("Walk a step to go back to where you saved.");
+                    }
+                    self.step = Step::Wait { from, last: here };
+                } else {
+                    viper::log!("stepped away; moving from ({:.1}, {:.1}, {:.1})", here.x, here.y, here.z);
+                    self.placed += 1;
                     self.step = Step::Hold { since: now };
                 }
             }
@@ -301,7 +486,18 @@ impl BringBack {
                             self.place.at[2] = h + 1.0;
                         }
                     }
-                    self.step = Step::Car { since: now, next: now };
+                    self.step = if self.only_go || self.placed > 1 {
+                        Step::Watch { until: now + WATCH_MS, last: to, seen: now }
+                    } else {
+                        Step::Car { since: now, next: now }
+                    };
+                    if !self.only_go && !self.told {
+                        self.told = true;
+                        let _ = g.notify("Back where you saved.");
+                    }
+                    if self.only_go && self.placed == 1 {
+                        let _ = g.notify("Back at your last save.");
+                    }
                 }
             }
             Step::Car { since, next } => {
@@ -346,7 +542,45 @@ impl BringBack {
                 if p.health > 0 {
                     let _ = me.set_health(p.health);
                 }
-                return Some(if self.stayed { "Your things are back. Missions choose their own starting place." } else { "Back where you saved." });
+                let at = me.position().unwrap_or(to);
+                viper::log!("done: {:.1} m from the saved place, mission {}", at.distance(to), on_mission());
+                self.told = at.distance(to) <= JUMP;
+                let _ = g.notify(if self.told { "Back where you saved." } else { "The game moved you. Walk a step to go back." });
+                // Pulled away already: the first look sees that as one long way from the right place.
+                let (last, seen) = if at.distance(to) > JUMP { (to, now.saturating_sub(LOOK_MS)) } else { (at, now) };
+                self.step = Step::Watch { until: now + WATCH_MS, last, seen };
+            }
+            Step::Watch { until, last, seen } => {
+                if !me.is_alive() || now >= until {
+                    let off = me.position().map_or(-1.0, |at| at.distance(to));
+                    viper::log!("watch over: {off:.1} m from the saved place, alive {}", me.is_alive());
+                    return Some("");
+                }
+                if !matches!(me.vehicle(), Ok(None)) {
+                    // On their way already.
+                    viper::log!("watch over: in a vehicle");
+                    return Some("");
+                }
+                let here = me.position().ok()?;
+                let passed = now.saturating_sub(seen);
+                if passed < LOOK_MS {
+                    return None;
+                }
+                // Falling is no reason to go back up.
+                let level = Vec3::new(here.x, here.y, last.z);
+                if level.distance(last) <= DRAGGED * passed as f32 / 1000.0 && level.distance(to) < TOO_FAR {
+                    self.step = Step::Watch { until, last: here, seen: now };
+                } else if g.cutscene_active() {
+                    // Not in the middle of a scene; the time to watch starts when it is over.
+                    self.step = Step::Watch { until: now + WATCH_MS, last, seen: now.saturating_sub(LOOK_MS) };
+                } else if self.placed >= TRIES {
+                    viper::log!("the game moved the player {:.1} m away; left there", here.distance(to));
+                    return Some("The game keeps moving you. Use Go to Last Save in the mod menu.");
+                } else {
+                    viper::log!("the game moved the player {:.1} m away; waiting for a step", here.distance(to));
+                    self.asked = false;
+                    self.step = Step::Wait { from: here, last: here };
+                }
             }
         }
         None

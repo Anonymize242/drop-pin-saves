@@ -66,7 +66,7 @@ impl Save {
         (1_500_000_000..4_000_000_000).contains(&t).then_some(t)
     }
 
-    /// The name the game gave it, without its "(Autosave)".
+    /// The name the game gave it, without its "(Autosave)" or a slot's number.
     pub fn title(&self) -> String {
         let units: Vec<u16> = self
             .files
@@ -79,7 +79,7 @@ impl Save {
             .take_while(|&u| u != 0)
             .collect();
         let name = String::from_utf16_lossy(&units);
-        let name = name.trim_start_matches("(Autosave)").trim();
+        let name = bare(&name);
         String::from(if name.is_empty() { "Save" } else { name })
     }
 }
@@ -149,14 +149,37 @@ fn manifest(name: &str) -> Vec<u8> {
     out
 }
 
-/// Drops the "(Autosave) " in front of a title.
-fn plain_title(field: &mut [u8]) {
-    let units: Vec<u16> = field.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
-    let prefix: Vec<u16> = "(Autosave) ".encode_utf16().collect();
-    if let Some(rest) = units.strip_prefix(&prefix[..]) {
-        field.fill(0);
-        for (to, u) in field.chunks_exact_mut(2).zip(rest) {
-            to.copy_from_slice(&u.to_le_bytes());
+/// A title without what stands in front of it: the game's "(Autosave) ", this mod's "Slot 3: ".
+fn bare(title: &str) -> &str {
+    let mut t = title.trim();
+    loop {
+        let slot = t.strip_prefix("Slot ").and_then(|r| r.split_once(": "));
+        t = match (t.strip_prefix("(Autosave)"), slot) {
+            (Some(rest), _) => rest.trim_start(),
+            (_, Some((n, rest))) if n.parse().is_ok_and(|n: u32| (1..=SLOTS).contains(&n)) => rest.trim_start(),
+            _ => return t,
+        };
+    }
+}
+
+/// Puts the slot's number, as the mod's menu counts, in front of a title.
+fn number_title(field: &mut [u8], slot: u32) {
+    let units: Vec<u16> = field.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+    let old = String::from_utf16_lossy(&units);
+    let new = format!("Slot {}: {}", slot + 1, bare(&old));
+    field.fill(0);
+    // The last unit stays 0: the end of the text.
+    let room = field.len() / 2 - 1;
+    let mut at = 0;
+    for c in new.chars() {
+        let mut pair = [0; 2];
+        let c = c.encode_utf16(&mut pair);
+        if at + c.len() > room {
+            break;
+        }
+        for u in c {
+            field[2 * at..2 * at + 2].copy_from_slice(&u.to_le_bytes());
+            at += 1;
         }
     }
 }
@@ -173,7 +196,7 @@ pub fn same_moment(a: &Save, b: &Save) -> bool {
     body(a).is_some() && body(a) == body(b)
 }
 
-/// `save` as the game would have written it into manual slot `slot`.
+/// `save` as the game would have written it into manual slot `slot`, with the slot's number in its name.
 pub fn for_slot(save: &Save, slot: u32) -> Option<Save> {
     if slot >= SLOTS || !is_sound(&save.files) {
         return None;
@@ -186,13 +209,13 @@ pub fn for_slot(save: &Save, slot: u32) -> Option<Save> {
     if !d[DATA_SLOT..].starts_with(STORY.as_bytes()) || name.len() != 8 {
         return None;
     }
-    plain_title(&mut d[DATA_TITLE..DATA_TITLE + TITLE_LEN]);
+    number_title(&mut d[DATA_TITLE..DATA_TITLE + TITLE_LEN], slot);
     d[DATA_SLOT..DATA_SLOT + 8].copy_from_slice(name.as_bytes());
     let head = data_sum(d);
     put_u32(d, DATA_SUM, head);
     let whole = sum(d, 0);
     let h = files.get_mut(HEADER)?;
-    plain_title(&mut h[HEADER_TITLE..HEADER_TITLE + TITLE_LEN]);
+    number_title(&mut h[HEADER_TITLE..HEADER_TITLE + TITLE_LEN], slot);
     put_u32(h, HEADER_DATA_SUM, whole);
     let own = header_sum(h);
     put_u32(h, HEADER_SUM, own);
@@ -365,6 +388,42 @@ pub fn keep(fs: &impl Files, library: &str, save: &Save, note: &str) -> Result<S
     Ok(name)
 }
 
+/// The game names its autosave both when it loads it and when it writes it. Only a load takes the
+/// player from before away. `None` while it can't be told yet.
+pub fn load_began<H: PartialEq>(saving: bool, before: Option<H>, now: Option<H>, waited_ms: u64) -> Option<bool> {
+    const GIVE_UP_MS: u64 = 60_000;
+    if saving {
+        return Some(false);
+    }
+    if now.is_none() || before.is_some() && now != before {
+        return Some(true);
+    }
+    (waited_ms > GIVE_UP_MS).then_some(false)
+}
+
+#[cfg(test)]
+#[test]
+fn titles_say_their_slot() {
+    let field = |t: &str| -> Vec<u8> {
+        let mut f: Vec<u8> = t.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        f.resize(TITLE_LEN, 0);
+        f
+    };
+    for t in ["(Autosave) Donnie's Drop", "Donnie's Drop", "Slot 3: Donnie's Drop", "(Autosave) Slot 3: Donnie's Drop"] {
+        let mut f = field(t);
+        number_title(&mut f, 14);
+        assert_eq!(f, field("Slot 15: Donnie's Drop"), "{t}");
+    }
+    assert_eq!(bare("Slot 99: x"), "Slot 99: x");
+    assert_eq!(bare("Slot Machine: x"), "Slot Machine: x");
+    // Too long: cut, never in the middle of a character, and still ended.
+    let mut f = field(&"\u{1F697}".repeat(63));
+    number_title(&mut f, 0);
+    assert_eq!(f[TITLE_LEN - 2..], [0, 0]);
+    let units: Vec<u16> = f.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+    assert!(String::from_utf16(&units).unwrap().starts_with("Slot 1: \u{1F697}"));
+}
+
 #[cfg(test)]
 #[test]
 fn slot_names_match_the_games_own() {
@@ -372,4 +431,23 @@ fn slot_names_match_the_games_own() {
     assert_eq!(slot_folder(15), "SARC0015~f3ad35e1a05a7da0");
     assert_eq!(manifest("SARC0015").len(), 62);
     assert_eq!(&manifest("SARC0015")[..12], b"\x08\0\0\0SARC0015");
+}
+
+#[cfg(test)]
+mod load_tests {
+    use super::*;
+
+    #[test]
+    fn writing_the_autosave_is_no_load() {
+        // The game saves while the player walks on.
+        assert_eq!(load_began(false, Some(1), Some(1), 0), None);
+        assert_eq!(load_began(true, Some(1), Some(1), 100), Some(false));
+        // Even if the save itself was missed, the same player is still there.
+        assert_eq!(load_began(false, Some(1), Some(1), 15_000), None);
+        assert_eq!(load_began(false, Some(1), Some(1), 60_001), Some(false));
+        // A load: the player goes, or is another one.
+        assert_eq!(load_began(false, Some(1), None, 500), Some(true));
+        assert_eq!(load_began(false, Some(1), Some(2), 500), Some(true));
+        assert_eq!(load_began::<u32>(false, None, None, 500), Some(true));
+    }
 }

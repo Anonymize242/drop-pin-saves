@@ -113,6 +113,8 @@ fn a_real_save_fits_a_manual_slot() {
     assert!(is_sound(&s.files) && same_moment(s, &auto));
     assert_eq!((s.title(), s.time()), (auto.title(), auto.time()));
     assert_eq!(&s.files["0"][0x128..0x130], b"SARC0000");
+    let named: Vec<u8> = "Slot 1: ".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert!(s.files["0"][0x28..].starts_with(&named) && s.files["1"][0x24..].starts_with(&named));
     assert_eq!(s.files["manifest"].len(), auto.files["manifest"].len());
     // Taking it back to the autosave's name gives the manifest and folder the game made.
     assert_eq!(free_slot(&Disk, &data, &auto), Some(1));

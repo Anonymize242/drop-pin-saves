@@ -21,7 +21,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
-use bring_back::{BringBack, Loaded};
+use bring_back::{BringBack, Loaded, Rest};
 use logic::{Files, Save, SLOTS};
 use place::Place;
 use viper::files::game_folder;
@@ -86,7 +86,12 @@ struct State {
     /// The autosave known already.
     autosave: Option<u64>,
     loaded: Option<Loaded>,
+    /// Either a load of the autosave or the game writing it, and where that save was made.
+    maybe: Option<(Loaded, bool, Option<Place>)>,
+    /// Where the save that is being loaded was made; `Some(None)` if that isn't known.
+    coming: Option<Option<Place>>,
     back: Option<BringBack>,
+    rest: Rest,
     /// A save without a place was loaded: say so once the player is there.
     no_place: bool,
 }
@@ -98,6 +103,13 @@ fn places() -> String {
 /// The save in a slot; [`SLOTS`] is the autosave.
 fn save_in(slot: u32) -> Option<Save> {
     logic::story_saves(&GameFiles, &data_dir()).into_iter().find(|s| logic::manual_slot(s).unwrap_or(SLOTS) == slot)
+}
+
+/// Whether there is a save in a slot, and where it was made.
+fn saved_at(slot: u32) -> (bool, Option<Place>) {
+    let save = save_in(slot);
+    let place = save.as_ref().and_then(|s| place::read(&GameFiles, &places(), s));
+    (save.is_some(), place)
 }
 
 type Shared = Rc<RefCell<State>>;
@@ -125,14 +137,20 @@ impl State {
             read_at: None,
             autosave: None,
             loaded: None,
+            maybe: None,
+            coming: None,
             back: None,
+            rest: Rest::default(),
             no_place: false,
         }
     }
 
     /// Where the player is; while they are still being put back, where they are going.
     fn look(&self, g: &Game<'_>) -> Option<Place> {
-        match &self.back {
+        if let Some(Some(p)) = &self.coming {
+            return Some(p.clone());
+        }
+        match self.back.as_ref().filter(|b| b.is_load() && b.on_the_way()) {
             Some(b) => Some(b.place().clone()),
             None => bring_back::look(g).inspect_err(|e| viper::log!("the place can't be read: {e}")).ok(),
         }
@@ -161,29 +179,62 @@ impl State {
         }
     }
 
-    /// Starts putting the player back where they were when `slot` was saved.
-    fn loaded(&mut self, g: &Game<'_>, slot: u32) {
-        let save = save_in(slot);
-        let place = save.as_ref().and_then(|s| place::read(&GameFiles, &places(), s));
-        viper::log!("loaded slot {}: save found {}, place known {}", slot + 1, save.is_some(), place.is_some());
-        self.no_place = save.is_some() && place.is_none();
-        self.back = place.map(|p| BringBack::new(g, p));
+    /// Reads where `slot` was saved. Right away: the game may write its next autosave over it.
+    fn coming(&mut self, slot: u32) {
+        let (found, place) = saved_at(slot);
+        self.expect(slot, found, place);
+    }
+
+    fn expect(&mut self, slot: u32, found: bool, place: Option<Place>) {
+        viper::log!("loaded slot {}: save found {found}, place known {}", slot + 1, place.is_some());
+        self.no_place = found && place.is_none();
+        self.coming = Some(place);
+    }
+
+    /// Starts putting the player back there, now that its world is loaded.
+    fn arrived(&mut self, g: &Game<'_>) {
+        self.rest = Rest::start();
+        self.back = self.coming.take().flatten().map(|p| BringBack::new(g, p));
     }
 
     fn watch_load(&mut self, g: &Game<'_>) {
         if let Some(l) = Loaded::take(g) {
-            viper::log!("the game loads slot {}", l.slot + 1);
-            (self.back, self.loaded) = (None, Some(l));
+            if l.unsure() {
+                // Read now: if it is a save, the new one takes its place in a moment.
+                let (found, place) = saved_at(l.slot);
+                self.maybe = Some((l, found, place));
+            } else {
+                viper::log!("the game loads slot {} ({})", l.slot + 1, l.route());
+                self.coming(l.slot);
+                (self.back, self.loaded, self.maybe) = (None, Some(l), None);
+            }
         }
-        if let Some(l) = &self.loaded {
-            let slot = l.slot;
+        if let Some((mut l, found, place)) = self.maybe.take() {
+            match l.began(g, stats::is_saving(g)) {
+                None => self.maybe = Some((l, found, place)),
+                Some(true) => {
+                    viper::log!("the game loads slot {} ({})", l.slot + 1, l.route());
+                    self.expect(l.slot, found, place);
+                    (self.back, self.loaded) = (None, Some(l));
+                }
+                Some(false) => viper::log!("the game wrote its autosave; you stay where you are"),
+            }
+        }
+        if let Some(l) = &mut self.loaded {
             match l.is_in(g) {
                 None => return,
-                Some(true) => self.loaded(g, slot),
-                Some(false) => viper::log!("nothing was loaded"),
+                Some(true) => {
+                    viper::log!("its world is there");
+                    self.arrived(g);
+                }
+                Some(false) => {
+                    viper::log!("nothing was loaded");
+                    (self.coming, self.no_place) = (None, false);
+                }
             }
             self.loaded = None;
         }
+        self.rest.tick(g);
         if self.no_place && !g.cutscene_active() && g.player().is_ok_and(|me| me.is_alive()) {
             self.no_place = false;
             tell(g, "This save has no position kept with it. Save again to keep one.");
@@ -193,6 +244,23 @@ impl State {
             if !text.is_empty() {
                 tell(g, text);
             }
+        }
+    }
+
+    /// Takes the player to where the newest save in a slot was made.
+    fn go_to_last(&mut self, g: &Game<'_>) {
+        if self.loaded.is_some() || self.back.as_ref().is_some_and(BringBack::on_the_way) {
+            return tell(g, "Walk a step first, then you are put back.");
+        }
+        let Some((slot, place)) = last_place() else {
+            return tell(g, "No save in a slot has a position kept with it yet.");
+        };
+        match BringBack::go(g, &place, self.rest.place()) {
+            Ok(b) => {
+                viper::log!("going to the place of slot {}: {}", slot + 1, bring_back::describe(&place));
+                self.back = Some(b);
+            }
+            Err(e) => tell(g, &format!("Can't go there: {e}")),
         }
     }
 
@@ -256,6 +324,16 @@ impl State {
 struct SaveMenu(Shared);
 
 const ROW_SAVE: usize = 0;
+const ROW_GO: usize = 1;
+/// The rows before the first slot's.
+const FIRST_SLOT: usize = 2;
+
+/// The newest save in a manual slot that has a place, and that place.
+fn last_place() -> Option<(u32, Place)> {
+    let mut all: Vec<(u32, Save)> = slots().into_iter().enumerate().filter_map(|(i, s)| Some((i as u32, s?))).collect();
+    all.sort_by_key(|(_, s)| core::cmp::Reverse(s.time()));
+    all.into_iter().find_map(|(i, s)| Some((i, place::read(&GameFiles, &places(), &s)?)))
+}
 
 /// The manual slots as the Load menu has them.
 fn slots() -> [Option<Save>; SLOTS as usize] {
@@ -268,7 +346,7 @@ fn slots() -> [Option<Save>; SLOTS as usize] {
     out
 }
 
-/// "Save Now", then the manual slots. `replace`: the slot that was selected once.
+/// "Save Now", "Go to Last Save", then the manual slots. `replace`: the slot that was selected once.
 fn rows(replace: Option<u32>) -> Vec<Row> {
     let slots = slots();
     let next = match slots.iter().position(Option::is_none) {
@@ -277,7 +355,8 @@ fn rows(replace: Option<u32>) -> Vec<Row> {
     };
     let mut rows = alloc::vec![Row::action("Save Now")
         .detail(next)
-        .description("Saves into the next empty slot. Load it from the game's own Load menu.")];
+        .description("Saves into the next empty slot. Load it from the game's own Load menu."),
+        Row::action("Go to Last Save").description("Takes you to where you last saved, on foot. Nothing is loaded.")];
     for (i, s) in slots.iter().enumerate() {
         let row = Row::action(format!("Slot {}", i + 1));
         rows.push(match s {
@@ -302,7 +381,13 @@ impl MenuHandler for SaveMenu {
         let mut st = self.0.borrow_mut();
         let slot = match row {
             ROW_SAVE => None,
-            _ => Some(row as u32 - 1),
+            ROW_GO => {
+                st.replace = None;
+                menu.close();
+                st.go_to_last(g);
+                return Ok(());
+            }
+            _ => Some((row - FIRST_SLOT) as u32),
         };
         if let Some(n) = slot {
             if st.replace != slot && slots().get(n as usize).is_some_and(Option::is_some) {
@@ -347,6 +432,12 @@ fn register(m: &mut Mod) {
         Ok(())
     });
 
+    let st = state.clone();
+    m.unbound_action("go_to_last_save", move |g| {
+        st.borrow_mut().go_to_last(g);
+        Ok(())
+    });
+
     m.on_start(move |g| {
         let saves = logic::story_saves(&GameFiles, &data_dir());
         // Once only: a slot deleted in the game stays deleted.
@@ -367,7 +458,8 @@ fn register(m: &mut Mod) {
             }
             // The session the mod starts in was loaded before it could watch.
             if let Some(slot) = bring_back::current_slot() {
-                st.loaded(g, slot);
+                st.coming(slot);
+                st.arrived(g);
             }
         }
         let st = state.clone();
