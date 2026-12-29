@@ -1,5 +1,39 @@
 # Changelog
 
+## v0.1.9
+
+- Fixed: the game writing its autosave was taken for you loading it, so in the middle of playing you were asked to take a step and sent to an older place, sometimes with a vehicle.
+
+## v0.1.8
+
+- After a load you are put back once you take a step, instead of being torn out of the game's own animation. That could leave the weapon wheel shut.
+
+## v0.1.7
+
+- Waits for the scene the game plays after a load, says so, and then keeps trying until you stay where you saved.
+
+## v0.1.6
+
+- Being put back while leaning, sitting or in another animation no longer slides you across the map to where you were.
+
+## v0.1.5
+
+- Loading the autosave from the game's menu puts you back where it was made, like any other save.
+- An autosave the game makes while a save is still loading no longer forgets where you were.
+
+## v0.1.4
+
+- Loading a save always puts you back where you saved, during a mission too, and again if the game moves you away right after.
+- **Go to Last Save** in the menu takes you to where you last saved, without loading.
+
+## v0.1.3
+
+- New saves have their slot's number in their name, so the game's Load menu shows it: "Slot 5: Gear Up".
+
+## v0.1.2
+
+- A save made in free roam puts you back where you saved, even if the game starts a mission as it loads.
+
 ## v0.1.1
 
 - Weapons left in the vehicle are no longer given a second time after a load.

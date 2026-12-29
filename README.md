@@ -7,7 +7,7 @@ A quality-of-life mod for GTA VI on PC, so you don't have to rely on the autosav
 1. **Open the mod menu** and pick **Save Now**.
 2. The game saves into one of its **own 15 manual slots**.
 3. **Load it like any other save**, from the game's normal Load menu.
-4. **Your gear comes back with you**, and a dated copy of every save is kept.
+4. **Take a step, and you're back where you saved**, with your gear. A dated copy of every save is kept.
 
 A free, open-source [VIper](https://gitlab.com/viper-mods-group/viper) mod for story mode, game build 1.0.2.1.
 
@@ -23,8 +23,10 @@ A free, open-source [VIper](https://gitlab.com/viper-mods-group/viper) mod for s
 **Loading**
 - **Your things come back:** weapons, ammo, supplies, clothes and health. The mod only gives back what the
   game's save left out, and takes nothing away. Money is the game's own.
-- **May start you nearby:** the mod tries to put you back where you saved, but the game can still start you
-  at home or a short way off. See the known limits.
+- **Back where you saved:** the game starts you at home. Take a step, and the mod puts you on the spot where you
+  saved, with a vehicle of the same model if you were in one.
+- **Works for the autosave too:** the mod remembers where each autosave was made.
+- **Go to Last Save:** takes you to your newest manual save at any time, from the mod menu.
 - **Save Picker:** a small program that loads any kept save while the game is closed. It replaces the
   autosave with that save, and keeps the old autosave first.
 
@@ -35,13 +37,13 @@ A free, open-source [VIper](https://gitlab.com/viper-mods-group/viper) mod for s
 | Mod menu | R3 + D-pad down* | R3 + D-pad down* |
 
 \* With the `viper.toml` from the download. Without it, the menu is View + D-pad down. You can also set a
-keyboard key for `save_now` in that file.
+keyboard key for `save_now` and `go_to_last_save` in that file.
 
 ## Install on LMB
 
 This is the setup the mod was tested on. **Back up your saves first.**
 
-1. Download `Drop-Pin-Saves-v0.1.1.zip` from this page's **Releases** and extract it.
+1. Download `Drop-Pin-Saves-v0.1.9.zip` from this page's **Releases** and extract it.
 2. Close the game.
 3. Copy `viper_save_now.dll` into `%LOCALAPPDATA%\VIper\mods`. Create the folder if it isn't there.
 4. Copy `LMB\lmb_throw_loader.dll` into the `mods` folder of your LMB folder, the one with `larp.exe`. It is
@@ -60,12 +62,17 @@ the saves where LMB keeps them.
 **Nothing happens?** Look for `lmb_throw_loader.log` and `viper-save-now.log` in LMB's `mods` folder. If they
 aren't there, check steps 3 and 4. When you report a problem, attach both.
 
+Windows' Smart App Control can block mods like this one, because the files aren't signed. If it does, the mod doesn't
+start. Windows then shows a notification, or you can look in Windows Security under App & browser control.
+
 ## Known limits
 
 - This is an early version. Back up your saves before you use it.
 - A save made with v0.1.0 may still double the weapons in your vehicle, once. Load it, then save again.
-- **You may not start exactly where you saved.** In testing, loading started the player about 140 m away. The
-  mod leaves the position to the game whenever it thinks a mission is running, and that check may be too careful.
+- You are only put back after you take a step on foot. If you get into a vehicle first, you stay where you are:
+  get out and use Go to Last Save.
+- If you save inside a guarded place, it can be empty and locked after loading. Drive away and come back, or save
+  on the road outside.
 - Saves made before installing the mod have no position or gear kept with them.
 - When a vehicle is brought back it is one of the same model. Paint and upgrades are not kept.
 
