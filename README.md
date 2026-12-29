@@ -41,7 +41,7 @@ keyboard key for `save_now` in that file.
 
 This is the setup the mod was tested on. **Back up your saves first.**
 
-1. Download `Drop-Pin-Saves-v0.1.0.zip` from this page's **Releases** and extract it.
+1. Download `Drop-Pin-Saves-v0.1.1.zip` from this page's **Releases** and extract it.
 2. Close the game.
 3. Copy `viper_save_now.dll` into `%LOCALAPPDATA%\VIper\mods`. Create the folder if it isn't there.
 4. Copy `LMB\lmb_throw_loader.dll` into the `mods` folder of your LMB folder, the one with `larp.exe`. It is
@@ -62,7 +62,8 @@ aren't there, check steps 3 and 4. When you report a problem, attach both.
 
 ## Known limits
 
-- This is a first version. Back up your saves before you use it.
+- This is an early version. Back up your saves before you use it.
+- A save made with v0.1.0 may still double the weapons in your vehicle, once. Load it, then save again.
 - **You may not start exactly where you saved.** In testing, loading started the player about 140 m away. The
   mod leaves the position to the game whenever it thinks a mission is running, and that check may be too careful.
 - Saves made before installing the mod have no position or gear kept with them.
