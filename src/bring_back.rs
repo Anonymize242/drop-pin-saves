@@ -12,7 +12,9 @@ use viper_rt::layout::game::script_thread as st;
 use viper_rt::layout::game as layout;
 use viper_rt::{engine, link};
 
-use crate::place::{Gun, Place};
+use crate::logic::{dollars, you_have};
+use crate::boat;
+use crate::place::{Money, Gun, Place};
 
 /// `call SetCurrentSave(slot)` where the game starts loading the slot the player confirmed. Loads
 /// that are called off, and saves, don't come through here.
@@ -20,6 +22,11 @@ const LOAD_CALL_RVA: u32 = 0x028B_C87A;
 /// The same call where the game works with its autosave. It comes through here every time it writes
 /// one, so this alone is no sign of a load: see [`Loaded::began`].
 const AUTO_CALL_RVA: u32 = 0x028B_8376;
+/// The same call where the game reads a save from inside a running session: the pause menu's Load,
+/// for any slot. Nothing but loads comes through here, and the other two aren't used then.
+const SESSION_CALL_RVA: u32 = 0x0289_D6F0;
+/// `u32`: how far that load is; 0 when there is none.
+const SESSION_STEP_RVA: u32 = 0x078C_B670;
 /// `u32`: how far that load is; 0 when there is none.
 const AUTO_STEP_RVA: u32 = 0x078C_CD78;
 /// `void SetCurrentSave(u32 slot)`: names the save the game works with, in [`SAVE_NAME_RVA`].
@@ -37,6 +44,10 @@ const MISSION_MODULE: u32 = 0xB63F_E7D7;
 const NONE: u32 = u32::MAX;
 /// Set in [`LOADING`] for a load of the autosave's kind.
 const AUTO: u32 = 0x100;
+/// Set in [`LOADING`] for a load from inside a session.
+const SESSION: u32 = 0x200;
+/// How long such a load takes at least. The player from before is gone when it begins.
+const SESSION_MS: u64 = 3_000;
 /// The slot the game was told to load, until the mod has seen it.
 static LOADING: AtomicU32 = AtomicU32::new(NONE);
 
@@ -79,8 +90,13 @@ extern "C" fn on_auto_load(slot: u32) -> usize {
     set_current(slot)
 }
 
+extern "C" fn on_session_load(slot: u32) -> usize {
+    LOADING.store(slot | SESSION, Ordering::Release);
+    set_current(slot)
+}
+
 fn set_current(slot: u32) -> usize {
-    // SAFETY: the function both calls were for; the sites were verified when they were redirected.
+    // SAFETY: the function these calls were for; the sites were verified when they were redirected.
     unsafe {
         let real: extern "C" fn(u32) -> usize = core::mem::transmute(link::game_addr(SET_SAVE_RVA));
         real(slot)
@@ -89,7 +105,7 @@ fn set_current(slot: u32) -> usize {
 
 /// Has the game tell the mod which slot it loads.
 pub fn watch_loads() -> core::result::Result<(), String> {
-    let sites = [(LOAD_CALL_RVA, on_load as *const ()), (AUTO_CALL_RVA, on_auto_load as *const ())]
+    let sites = [(LOAD_CALL_RVA, on_load as *const ()), (AUTO_CALL_RVA, on_auto_load as *const ()), (SESSION_CALL_RVA, on_session_load as *const ())]
         .map(|(call_rva, to)| CallSite { call_rva, original_rva: SET_SAVE_RVA, replacement: to as *const _ });
     // SAFETY: the sites are checked before they are changed, the replacements have the function's
     // signature, and the mod stays loaded as long as the game.
@@ -201,6 +217,20 @@ fn weapons(me: &Ped<'_>) -> Vec<Gun> {
         .collect()
 }
 
+/// What the player has in cash and in the bank, and how wanted they are.
+pub fn money(g: &Game<'_>) -> Option<Money> {
+    let me = g.player().ok()?;
+    let w = me.wallet().ok()?;
+    Some(Money { cash: w.cash, bank: w.bank, wanted: me.wanted_level().ok()? })
+}
+
+pub fn describe_money(m: Option<Money>) -> String {
+    m.map_or_else(
+        || String::from("money not known"),
+        |m| format!("cash {}, bank {}, wanted level {}", dollars(m.cash), dollars(m.bank), m.wanted),
+    )
+}
+
 /// Where the player is now, and what they have.
 pub fn look(g: &Game<'_>) -> Result<Place> {
     let me = g.player()?;
@@ -215,6 +245,8 @@ pub fn look(g: &Game<'_>) -> Result<Place> {
         who: me.model()?.hash(),
         health: me.health()?,
         mission: on_mission(),
+        money: money(g),
+        boat: if car.is_none() { boat::left_near(g, at) } else { None },
         vehicle: car.and_then(|v| Some(v.model().ok()?.hash())),
         held: me.weapon_in_hand()?.map(|w| w.hash()),
         weapons: weapons(&me),
@@ -228,6 +260,8 @@ pub struct Loaded {
     pub slot: u32,
     /// Loaded the way the game loads its autosave.
     auto: bool,
+    /// Loaded from inside a running session.
+    session: bool,
     before: Option<ScriptHandle>,
     since: u64,
     /// Where the player was last seen, and whether the world has changed since the load began.
@@ -246,8 +280,9 @@ impl Loaded {
         }
         let me = g.player().ok();
         Some(Loaded {
-            slot: load & !AUTO,
+            slot: load & !(AUTO | SESSION),
             auto: load & AUTO != 0,
+            session: load & SESSION != 0,
             before: me.as_ref().and_then(|p| p.handle().ok()),
             since: g.now_ms(),
             last: me.as_ref().and_then(|p| p.position().ok()),
@@ -271,7 +306,11 @@ impl Loaded {
     }
 
     pub fn route(&self) -> &'static str {
-        if self.auto { "autosave route" } else { "slot route" }
+        match (self.auto, self.session) {
+            (true, _) => "autosave route",
+            (_, true) => "session route",
+            _ => "slot route",
+        }
     }
 
     /// `Some(true)` once the new session runs, `Some(false)` if the load came to nothing.
@@ -284,8 +323,12 @@ impl Loaded {
         self.changed |= handle.is_none() || self.before.is_some() && handle != self.before || jumped;
         self.last = at.or(self.last);
         // SAFETY: `u32`s of the game's data, written only by the code around the checked calls.
-        let (slot, step) = unsafe {
-            (engine::rd::<u32>(link::game_addr(LOAD_SLOT_RVA)), engine::rd::<u32>(link::game_addr(AUTO_STEP_RVA)))
+        let (slot, step, reading) = unsafe {
+            (
+                engine::rd::<u32>(link::game_addr(LOAD_SLOT_RVA)),
+                engine::rd::<u32>(link::game_addr(AUTO_STEP_RVA)),
+                engine::rd::<u32>(link::game_addr(SESSION_STEP_RVA)),
+            )
         };
         let ready = if self.auto {
             if step == 0 {
@@ -295,6 +338,8 @@ impl Loaded {
             }
             // The old world may still stand for a moment after the file was read.
             self.done.is_some() && self.changed
+        } else if self.session {
+            reading == 0 && now.saturating_sub(self.since) >= SESSION_MS
         } else {
             slot == NONE || self.before.is_some() && handle != self.before
         };
@@ -412,6 +457,7 @@ impl BringBack {
         let now = g.now_ms();
         let p = &self.place;
         let to = Vec3::new(p.at[0], p.at[1], p.at[2]);
+        let (left, sat_in) = (p.boat, p.vehicle);
         let Ok(me) = g.player() else {
             if !self.on_the_way() {
                 return Some("");
@@ -439,6 +485,7 @@ impl BringBack {
                     return Some("");
                 }
                 let here = me.position().ok()?;
+                viper::log!("money when saved: {}; now: {}", describe_money(p.money), describe_money(money(g)));
                 viper::log!("mission when saved: {}, now: {}, {:.1} m away", p.mission, on_mission(), here.distance(to));
                 if here.distance(to) < CLOSE {
                     viper::log!("already there");
@@ -485,6 +532,10 @@ impl BringBack {
                             self.place.at[2] = h + 1.0;
                         }
                     }
+                    // Only a boat: on land, a new car could look nothing like the one they had.
+                    if let Some(b) = left.or(sat_in.filter(|&v| boat::is_boat(v))).filter(|_| !self.only_go && self.placed == 1) {
+                        boat::bring(g, b, to);
+                    }
                     self.step = if self.only_go || self.placed > 1 {
                         Step::Watch { until: now + WATCH_MS, last: to, seen: now }
                     } else {
@@ -495,7 +546,7 @@ impl BringBack {
                         let _ = g.notify("Back where you saved.");
                     }
                     if self.only_go && self.placed == 1 {
-                        let _ = g.notify("Back at your last save.");
+                        let _ = g.notify("Moved there. Nothing was loaded: cash, cops and story are as they were. To go back in time, pause and choose Load.");
                     }
                 }
             }
@@ -529,7 +580,12 @@ impl BringBack {
                 let at = me.position().unwrap_or(to);
                 viper::log!("done: {:.1} m from the saved place, mission {}", at.distance(to), on_mission());
                 self.told = at.distance(to) <= JUMP;
-                let _ = g.notify(if self.told { "Back where you saved." } else { "The game moved you. Walk a step to go back." });
+                let mut text = String::from(if self.told { "Back where you saved." } else { "The game moved you. Walk a step to go back." });
+                if let Some(m) = money(g) {
+                    viper::log!("after the load: {}", describe_money(Some(m)));
+                    text += &format!(" {}", you_have(m.cash, m.bank));
+                }
+                let _ = g.notify(&text);
                 // Pulled away already: the first look sees that as one long way from the right place.
                 let (last, seen) = if at.distance(to) > JUMP { (to, now.saturating_sub(LOOK_MS)) } else { (at, now) };
                 self.step = Step::Watch { until: now + WATCH_MS, last, seen };
@@ -622,12 +678,13 @@ fn dress(g: &Game<'_>, me: &Ped<'_>, items: &[(u32, u32)]) -> Result<()> {
 
 pub fn describe(p: &Place) -> String {
     format!(
-        "at ({:.1}, {:.1}, {:.1}), mission {}, vehicle {:x?}, held {:x?}, {} weapons, {} supplies, {} clothes, health {}",
+        "at ({:.1}, {:.1}, {:.1}), mission {}, vehicle {:x?}, boat {:x?}, held {:x?}, {} weapons, {} supplies, {} clothes, health {}",
         p.at[0],
         p.at[1],
         p.at[2],
         p.mission,
         p.vehicle,
+        p.boat,
         p.held,
         p.weapons.len(),
         p.items.iter().map(|i| i.1).sum::<u32>(),

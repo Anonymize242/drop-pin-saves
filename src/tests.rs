@@ -163,6 +163,8 @@ fn a_place_is_found_again_by_its_save() {
         health: 150,
         mission: false,
         vehicle: Some(0xABC),
+        boat: Some(0x56A1_339A_B42C_C155),
+        money: Some(crate::place::Money { cash: 1250, bank: -40, wanted: 2 }),
         held: Some(0x34A6_7B97),
         weapons: vec![Gun { hash: 0x34A6_7B97, ammo: 0, clip: 0 }, Gun { hash: 7, ammo: 120, clip: 12 }],
         items: vec![(0xA4D3_299C, 2)],
@@ -193,4 +195,14 @@ fn weapons_left_in_the_vehicle_are_not_given_twice() {
     assert!(stored(0xB0D7_7466, 0xC000_0003) && stored(0xB0D7_7466, 0xC000_0103));
     assert!(stored(0x1D27_57A5, 0xC000_0103));
     assert!(!stored(0x1D27_57A5, 0xC000_0003) && !stored(0x7A78_C04D, 0) && !stored(0x7A78_C04D, 0xC000_0003));
+}
+
+#[test]
+fn money_reads_like_money() {
+    use crate::logic::{dollars, you_have};
+    assert_eq!(you_have(0, 14_312), "You have $14,312 in the bank.");
+    assert_eq!(you_have(250, 0), "You have $0 in the bank and $250 in cash.");
+    for (n, t) in [(0, "$0"), (999, "$999"), (1000, "$1,000"), (1_234_567, "$1,234,567"), (-40, "-$40")] {
+        assert_eq!(dollars(n), t);
+    }
 }

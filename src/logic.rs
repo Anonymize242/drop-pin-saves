@@ -149,6 +149,20 @@ fn manifest(name: &str) -> Vec<u8> {
     out
 }
 
+/// A row of the game's list of saves with the number the mod's menu has for the slot, ending with 0.
+pub fn numbered(slot: u32, title: &[u8]) -> Vec<u8> {
+    let mut out = format!("Save {}: ", slot + 1).into_bytes();
+    out.extend(title.iter().copied().take_while(|&c| c != 0));
+    out.push(0);
+    out
+}
+
+/// Where the `call` at `rva` goes, given its bytes.
+pub fn calls(rva: u32, code: [u8; 5]) -> Option<u32> {
+    let far = i32::from_le_bytes([code[1], code[2], code[3], code[4]]);
+    (code[0] == 0xE8).then(|| (rva + 5).wrapping_add_signed(far))
+}
+
 /// A title without what stands in front of it: the game's "(Autosave) ", this mod's "Slot 3: ".
 fn bare(title: &str) -> &str {
     let mut t = title.trim();
@@ -403,6 +417,21 @@ pub fn load_began<H: PartialEq>(saving: bool, before: Option<H>, now: Option<H>,
 
 #[cfg(test)]
 #[test]
+fn rows_have_the_menus_numbers() {
+    assert_eq!(numbered(0, b"Day Release (19%)"), b"Save 1: Day Release (19%)\0");
+    assert_eq!(numbered(14, b"Empty Slot\0x"), b"Save 15: Empty Slot\0");
+}
+
+#[test]
+fn a_call_shows_where_it_goes() {
+    // As in the game: 23978b9 calls 2894fe0.
+    let [a, b, c, d] = (0x0289_4FE0u32 - 0x0239_78BE).to_le_bytes();
+    assert_eq!(calls(0x0239_78B9, [0xE8, a, b, c, d]), Some(0x0289_4FE0));
+    assert_eq!(calls(0x0239_78B9, [0xE9, a, b, c, d]), None);
+    assert_eq!(calls(0x0239_78B9, [0xE8, 0xFB, 0xFF, 0xFF, 0xFF]), Some(0x0239_78B9));
+}
+
+#[test]
 fn titles_say_their_slot() {
     let field = |t: &str| -> Vec<u8> {
         let mut f: Vec<u8> = t.encode_utf16().flat_map(u16::to_le_bytes).collect();
@@ -450,4 +479,27 @@ mod load_tests {
         assert_eq!(load_began(false, Some(1), Some(2), 500), Some(true));
         assert_eq!(load_began::<u32>(false, None, None, 500), Some(true));
     }
+}
+
+/// The player's money in words. Cash is left out at 0, which reads as if all money were gone.
+pub fn you_have(cash: i64, bank: i64) -> String {
+    let bank = dollars(bank);
+    if cash == 0 {
+        format!("You have {bank} in the bank.")
+    } else {
+        format!("You have {bank} in the bank and {} in cash.", dollars(cash))
+    }
+}
+
+/// `1234567` as "$1,234,567".
+pub fn dollars(n: i64) -> String {
+    let digits = format!("{}", n.unsigned_abs());
+    let mut out = String::from(if n < 0 { "-$" } else { "$" });
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }

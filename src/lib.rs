@@ -9,7 +9,9 @@
 
 extern crate alloc;
 
+mod boat;
 mod bring_back;
+mod load_list;
 mod logic;
 mod place;
 #[cfg(test)]
@@ -27,6 +29,7 @@ use place::Place;
 use viper::files::game_folder;
 use viper::menu::{Event, Menu, MenuHandler, Page, Row};
 use viper::{stats, Flow, Game, Mod, Result};
+use viper_rt::bus;
 use viper_rt::sys::{self, WidePath};
 
 #[cfg(not(test))]
@@ -199,6 +202,7 @@ impl State {
 
     fn watch_load(&mut self, g: &Game<'_>) {
         if let Some(l) = Loaded::take(g) {
+            viper::log!("before: {}", bring_back::describe_money(bring_back::money(g)));
             if l.unsure() {
                 // Read now: if it is a save, the new one takes its place in a moment.
                 let (found, place) = saved_at(l.slot);
@@ -281,6 +285,7 @@ impl State {
                 match before {
                     Some(before) if stats::autosave(g).is_ok() => {
                         tell(g, "Saving...");
+                        viper::log!("saving with {}", bring_back::describe_money(place.as_ref().and_then(|p| p.money)));
                         Step::Saving { before, seen: None, until: now + SAVE_MS, look_at: now + LOOK_EVERY_MS, slot, place }
                     }
                     _ if now < until => Step::Asked { until, slot },
@@ -303,8 +308,8 @@ impl State {
                         }
                         let copy = logic::keep(&GameFiles, &library(), new, "");
                         match (file_away(new, slot), copy) {
-                            (Ok(n), Ok(name)) => tell(g, &format!("Saved in slot {}: {name}", n + 1)),
-                            (Ok(n), Err(e)) => tell(g, &format!("Saved in slot {}. No extra copy: {e}", n + 1)),
+                            (Ok(n), Ok(name)) => tell(g, &format!("Saved as Save {}: {name}", n + 1)),
+                            (Ok(n), Err(e)) => tell(g, &format!("Saved as Save {}. No extra copy: {e}", n + 1)),
                             (Err(e), Ok(_)) => tell(g, &format!("Saved to saved-games only: {e}.")),
                             (Err(e), Err(_)) => tell(g, &format!("The game saved, but no copy was kept: {e}.")),
                         }
@@ -384,17 +389,17 @@ fn load_rows(saves: &[u32]) -> Vec<Row> {
             .map_or_else(String::new, |s| format!("{} {}", s.title(), logic::stamp(s.time().unwrap_or(0))))
     };
     let mut rows = alloc::vec![
-        Row::action("Load a Save")
+        Row::action("Real Load")
             .detail("Pause menu")
-            .description("Use Load in the game's pause menu. Cash, story and everything else go back to that save."),
-        Row::action("Teleport to Last Save")
-            .detail(saves.first().map_or_else(|| String::from("None"), |n| format!("Slot {}", n + 1)))
-            .description("Only moves you to that spot, on foot. Your cash and story stay as they are now."),
+            .description("Pause the game and choose Load there. Cash, cops, story and everything else go back to that save."),
+        Row::action("Teleport Only: Last Save")
+            .detail(saves.first().map_or_else(|| String::from("None"), |n| format!("Save {}", n + 1)))
+            .description("NOT a load. Only moves you to that spot, on foot. Cash, cops and story stay as they are now."),
     ];
     rows.extend(saves.iter().map(|&n| {
-        Row::action(format!("Teleport to Slot {}", n + 1))
+        Row::action(format!("Teleport Only: Save {}", n + 1))
             .detail(label(n))
-            .description("Only moves you to that spot, on foot. Your cash and story stay as they are now.")
+            .description("NOT a load. Only moves you to that spot, on foot. Cash, cops and story stay as they are now.")
     }));
     rows
 }
@@ -403,14 +408,14 @@ fn load_rows(saves: &[u32]) -> Vec<Row> {
 fn save_rows(replace: Option<u32>) -> Vec<Row> {
     let slots = slots();
     let next = match slots.iter().position(Option::is_none) {
-        Some(i) => format!("Slot {}", i + 1),
+        Some(i) => format!("Save {}", i + 1),
         None => String::from("Slots full"),
     };
     let mut rows = alloc::vec![Row::action("Save Now")
         .detail(next)
         .description("Saves into the next empty slot. Load it from the game's own Load menu.")];
     for (i, s) in slots.iter().enumerate() {
-        let row = Row::action(format!("Slot {}", i + 1));
+        let row = Row::action(format!("Save {}", i + 1));
         rows.push(match s {
             _ if replace == Some(i as u32) => row.detail("Replace?").description("Select again to save over this slot."),
             Some(s) => row
@@ -498,6 +503,21 @@ fn file_away(save: &Save, slot: Option<u32>) -> core::result::Result<u32, &'stat
     logic::put_in_slot(&GameFiles, &data, save, slot).map(|()| slot)
 }
 
+/// What the "VIper Mods" list calls the mod. VIper makes that name from the package's, which also names
+/// the folder of the mod's settings, so only the listed title is changed.
+const LIST_TITLE: &str = "Save, Load Now";
+
+fn set_list_title() {
+    let Ok(bus) = bus::Bus::open() else { return };
+    let mut lock = bus.lock();
+    let block = lock.block();
+    let me = block.mods.iter().position(|m| bus::name_of(&m.name) == env!("CARGO_PKG_NAME"));
+    let Some(owner) = me.map(|i| i as u16 + 1) else { return };
+    for e in block.exports.iter_mut().filter(|e| e.owner == owner && e.kind == bus::KIND_MENU) {
+        bus::put_name(&mut e.help, LIST_TITLE);
+    }
+}
+
 fn register(m: &mut Mod) {
     m.description("Save whenever you like, and keep every save.");
     let state: Shared = Rc::new(RefCell::new(State::new()));
@@ -516,6 +536,7 @@ fn register(m: &mut Mod) {
     });
 
     m.on_start(move |g| {
+        set_list_title();
         let saves = logic::story_saves(&GameFiles, &data_dir());
         // Once only: a slot deleted in the game stays deleted.
         if g.store().get_bool("slots_filled") != Some(true) {
@@ -532,6 +553,10 @@ fn register(m: &mut Mod) {
             st.autosave = save_in(SLOTS).as_ref().and_then(place::id_of);
             if let Err(e) = bring_back::watch_loads() {
                 viper::log!("loads can't be followed, so only the first one brings you back: {e}");
+            }
+            match load_list::watch() {
+                Ok(()) => viper::log!("save list: numbered, with the empty slots"),
+                Err(e) => viper::log!("save list: left as it is: {e}"),
             }
             // The session the mod starts in was loaded before it could watch.
             if let Some(slot) = bring_back::current_slot() {

@@ -19,6 +19,14 @@ pub struct Gun {
     pub clip: u32,
 }
 
+/// Cash carried, money in the bank, and the wanted level.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Money {
+    pub cash: i64,
+    pub bank: i64,
+    pub wanted: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Place {
     pub at: [f32; 3],
@@ -28,9 +36,13 @@ pub struct Place {
     pub health: i32,
     /// Saved during a mission: the game picks the place itself.
     pub mission: bool,
-    /// The model of the vehicle they sat in. Only noted: a new one of the same model can look quite
-    /// different, so none is made.
+    /// The model of the vehicle they sat in. Only noted, unless it is a boat: a new one of the same
+    /// model can look quite different.
     pub vehicle: Option<u64>,
+    /// The boat they had left close by.
+    pub boat: Option<u64>,
+    /// Only noted, never given: the game's own save has them. Tells whether a load went back.
+    pub money: Option<Money>,
     pub held: Option<u32>,
     pub weapons: Vec<Gun>,
     pub items: Vec<(u32, u32)>,
@@ -45,6 +57,12 @@ impl Place {
         );
         if let Some(v) = self.vehicle {
             s += &format!("vehicle {v:x}\n");
+        }
+        if let Some(b) = self.boat {
+            s += &format!("boat {b:x}\n");
+        }
+        if let Some(m) = self.money {
+            s += &format!("money {} {} {}\n", m.cash, m.bank, m.wanted);
         }
         if let Some(h) = self.held {
             s += &format!("held {h:x}\n");
@@ -82,6 +100,11 @@ impl Place {
                 "health" => p.health = w.next()?.parse().ok()?,
                 "mission" => p.mission = w.next()? != "0",
                 "vehicle" => p.vehicle = Some(hex()?),
+                "boat" => p.boat = Some(hex()?),
+                "money" => {
+                    let mut n = || w.next()?.parse().ok();
+                    p.money = Some(Money { cash: n()?, bank: n()?, wanted: n()?.try_into().ok()? });
+                }
                 "held" => p.held = Some(hex()? as u32),
                 "weapon" => {
                     let hash = hex()? as u32;
