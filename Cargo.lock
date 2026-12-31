@@ -23,7 +23,7 @@ source = "git+https://gitlab.com/viper-mods-group/viper?rev=ccc29904d46075e29bb1
 
 [[package]]
 name = "viper-save-now"
-version = "0.2.1"
+version = "0.2.8"
 dependencies = [
  "viper",
  "viper-rt",
